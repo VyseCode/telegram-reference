@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-bg-app: var(--bg-app);
+  --color-bg-rail: var(--bg-rail);
+  --color-bg-panel: var(--bg-panel);
+  --color-bg-hover: var(--bg-hover);
+  --color-bg-active: var(--bg-active);
+  --color-bg-bubble-own: var(--bg-bubble-own);
+  --color-bg-bubble-other: var(--bg-bubble-other);
+  --color-bg-input: var(--bg-input);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --font-sans: var(--font-sans);
+}
+
+:root {
+  --bg-app: #0e1621;
+  --bg-rail: #17212b;
+  --bg-panel: #17212b;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(51, 144, 236, 0.22);
+  --bg-bubble-own: #2b5278;
+  --bg-bubble-other: #182533;
+  --bg-input: #242f3d;
+  --text-primary: #ffffff;
+  --text-secondary: #aeb6c2;
+  --text-muted: #708499;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --accent: #3390ec;
+  --accent-hover: #2b7fd4;
+  --danger: #e53935;
+  --success: #0ac775;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+}
+
+html, body { height: 100%; }
+body {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.chat-bg {
+  background-color: #0e1621;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(255,255,255,0.045) 1px, transparent 0);
+  background-size: 22px 22px;
+}
+
+.scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 999px; }
+.scroll-thin::-webkit-scrollbar-track { background: transparent; }
+.scroll-thin { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.14) transparent; }
+
+@keyframes tw-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes tw-pop { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+.anim-fade-in { animation: tw-fade-in 160ms ease-out; }
+.anim-pop { animation: tw-pop 140ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-fade-in, .anim-pop { animation: none; }
+  * { transition-duration: 0.01ms !important; }
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
