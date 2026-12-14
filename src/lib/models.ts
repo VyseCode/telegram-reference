@@ -62,10 +62,43 @@ const reactionSchema = new Schema(
   { _id: false }
 );
 
+const pollOptionSchema = new Schema(
+  {
+    id: { type: String, required: true, maxlength: 40 },
+    text: { type: String, required: true, trim: true, maxlength: 100 },
+  },
+  { _id: false }
+);
+
+const pollVoteSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "TwUser", required: true },
+    optionIds: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
+const pollSchema = new Schema(
+  {
+    question: { type: String, required: true, trim: true, maxlength: 300 },
+    options: { type: [pollOptionSchema], default: [] },
+    multipleAnswers: { type: Boolean, default: false },
+    isQuiz: { type: Boolean, default: false },
+    correctOptionId: { type: String, default: null },
+    explanation: { type: String, default: "", trim: true, maxlength: 500 },
+    closesAt: { type: Date, default: null },
+    closedAt: { type: Date, default: null },
+    votes: { type: [pollVoteSchema], default: [] },
+  },
+  { _id: false }
+);
+
 const messageSchema = new Schema(
   {
     chatId: { type: Schema.Types.ObjectId, ref: "TwChat", required: true },
     authorId: { type: Schema.Types.ObjectId, ref: "TwUser", required: true },
+    kind: { type: String, enum: ["text", "poll"], default: "text" },
+    poll: { type: pollSchema, default: null },
     body: { type: String, default: "", trim: true, maxlength: 4096 },
     replyToId: { type: Schema.Types.ObjectId, ref: "TwMessage", default: null },
     forwardedFromId: { type: Schema.Types.ObjectId, ref: "TwMessage", default: null },
