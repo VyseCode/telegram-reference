@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { registerSchema, loginSchema, createChatSchema, sendMessageSchema, updateMeSchema, pollInputSchema, voteSchema } from "../src/lib/schemas";
+import { registerSchema, loginSchema, createChatSchema, sendMessageSchema, updateMeSchema, pollInputSchema, voteSchema, rescheduleSchema } from "../src/lib/schemas";
+import { validateScheduledFor, dueScheduled, compareScheduled, MAX_SCHEDULE_AHEAD_MS } from "../src/lib/scheduling";
 import { escapeRegex, sanitizeQuery } from "../src/lib/search";
 import { clampLimit, encodeCursor, decodeCursor } from "../src/lib/pagination";
 import { publicUser, serializeMessage, serializePoll } from "../src/lib/serialize";
@@ -227,6 +228,66 @@ test("pollIsClosed honors closedAt and deadlines", () => {
   assert.equal(pollIsClosed({ ...open, closedAt: new Date() }), true);
   assert.equal(pollIsClosed({ ...open, closesAt: new Date(Date.now() - 1000) }), true);
   assert.equal(pollIsClosed({ ...open, closesAt: new Date(Date.now() + 60_000) }), false);
+});
+
+test("validateScheduledFor enforces future and one-year bounds", () => {
+  const now = new Date("2026-06-01T12:00:00.000Z");
+  assert.equal(validateScheduledFor(new Date(now.getTime() + 60_000).toISOString(), now).ok, true);
+  assert.equal(validateScheduledFor(new Date(now.getTime() - 1000).toISOString(), now).ok, false);
+  assert.equal(validateScheduledFor(new Date(now.getTime() + 1000).toISOString(), now).ok, false); // too soon (<5s)
+  assert.equal(validateScheduledFor(new Date(now.getTime() + MAX_SCHEDULE_AHEAD_MS + 1000).toISOString(), now).ok, false);
+  assert.equal(validateScheduledFor("not-a-date", now).ok, false);
+});
+
+test("dueScheduled + compareScheduled drive lazy promotion order", () => {
+  const now = new Date("2026-06-01T12:00:00.000Z");
+  const msgs = [
+    { _id: "b", chatId: "c", authorId: "u", status: "scheduled", scheduledFor: new Date(now.getTime() - 1000) },
+    { _id: "a", chatId: "c", authorId: "u", status: "scheduled", scheduledFor: new Date(now.getTime() - 5000) },
+    { _id: "c", chatId: "c", authorId: "u", status: "scheduled", scheduledFor: new Date(now.getTime() + 60_000) },
+    { _id: "d", chatId: "c", authorId: "u", status: "sent", scheduledFor: new Date(now.getTime() - 5000) },
+    { _id: "e", chatId: "c", authorId: "u", status: "scheduled", scheduledFor: null },
+  ];
+  const due = dueScheduled(msgs, now).sort(compareScheduled).map((m) => m._id);
+  assert.deepEqual(due, ["a", "b"]);
+});
+
+test("sendMessageSchema: scheduling rules", () => {
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  const ok = sendMessageSchema.parse({ body: "later", scheduledFor: future, silent: true });
+  assert.equal(ok.silent, true);
+  // past / far-future rejected
+  assert.throws(() => sendMessageSchema.parse({ body: "x", scheduledFor: new Date(Date.now() - 1000).toISOString() }));
+  assert.throws(() => sendMessageSchema.parse({ body: "x", scheduledFor: new Date(Date.now() + 400 * 24 * 3600 * 1000).toISOString() }));
+  // scheduled replies rejected
+  assert.throws(() => sendMessageSchema.parse({ body: "x", scheduledFor: future, replyToId: "507f1f77bcf86cd799439011" }));
+  // scheduled polls rejected
+  assert.throws(() => sendMessageSchema.parse({ kind: "poll", scheduledFor: future, poll: { question: "Q?", options: [{ text: "a" }, { text: "b" }] } }));
+  // silent alone is fine; unknown keys still rejected
+  assert.equal(sendMessageSchema.parse({ body: "quiet", silent: true }).silent, true);
+  assert.throws(() => sendMessageSchema.parse({ body: "x", notify: true }));
+});
+
+test("rescheduleSchema requires a change and validates bounds", () => {
+  assert.throws(() => rescheduleSchema.parse({}));
+  assert.throws(() => rescheduleSchema.parse({ scheduledFor: new Date(Date.now() - 1000).toISOString() }));
+  assert.equal(rescheduleSchema.parse({ body: "new text" }).body, "new text");
+  assert.equal(rescheduleSchema.parse({ silent: false }).silent, false);
+});
+
+test("serializeMessage exposes scheduling fields with safe defaults", () => {
+  const base = {
+    _id: "507f1f77bcf86cd799439011", chatId: "507f1f77bcf86cd799439012", authorId: "507f1f77bcf86cd799439013",
+    body: "hi", reactions: [], readBy: [], views: 0, seq: 1, createdAt: new Date(), updatedAt: new Date(),
+  };
+  const plain = serializeMessage(base as never, { name: "Ava", username: "ava" });
+  assert.equal(plain.status, "sent");
+  assert.equal(plain.scheduledFor, null);
+  assert.equal(plain.silent, false);
+  const sched = serializeMessage({ ...base, status: "scheduled", scheduledFor: new Date("2026-06-02T09:00:00.000Z"), silent: true } as never, { name: "Ava", username: "ava" });
+  assert.equal(sched.status, "scheduled");
+  assert.equal(sched.scheduledFor, "2026-06-02T09:00:00.000Z");
+  assert.equal(sched.silent, true);
 });
 
 test("serializeMessage hides deleted body", () => {

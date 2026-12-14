@@ -81,6 +81,8 @@ export const sendMessageSchema = z
     body: z.string().trim().min(1).max(4096).optional(),
     kind: z.enum(["text", "poll"]).optional(),
     poll: pollInputSchema.optional(),
+    scheduledFor: z.string().datetime({ offset: true }).optional(),
+    silent: z.boolean().optional(),
     replyToId: objectId.optional(),
     clientMutationId: z.string().max(80).optional(),
   })
@@ -92,6 +94,43 @@ export const sendMessageSchema = z
     } else {
       if (!v.body) ctx.addIssue({ code: "custom", message: "body is required for text messages", path: ["body"] });
       if (v.poll) ctx.addIssue({ code: "custom", message: "poll is only allowed when kind is poll", path: ["poll"] });
+    }
+    if (v.scheduledFor) {
+      if (kind === "poll") {
+        ctx.addIssue({ code: "custom", message: "Polls cannot be scheduled", path: ["scheduledFor"] });
+      }
+      if (v.replyToId) {
+        ctx.addIssue({ code: "custom", message: "Scheduled messages cannot be replies", path: ["replyToId"] });
+      }
+      const at = new Date(v.scheduledFor);
+      const diff = at.getTime() - Date.now();
+      if (Number.isNaN(at.getTime()) || diff < 5000) {
+        ctx.addIssue({ code: "custom", message: "scheduledFor must be in the future", path: ["scheduledFor"] });
+      } else if (diff > 365 * 24 * 3600 * 1000) {
+        ctx.addIssue({ code: "custom", message: "scheduledFor must be within one year", path: ["scheduledFor"] });
+      }
+    }
+  });
+
+export const rescheduleSchema = z
+  .object({
+    body: z.string().trim().min(1).max(4096).optional(),
+    scheduledFor: z.string().datetime({ offset: true }).optional(),
+    silent: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.body === undefined && v.scheduledFor === undefined && v.silent === undefined) {
+      ctx.addIssue({ code: "custom", message: "Nothing to update" });
+    }
+    if (v.scheduledFor) {
+      const at = new Date(v.scheduledFor);
+      const diff = at.getTime() - Date.now();
+      if (Number.isNaN(at.getTime()) || diff < 5000) {
+        ctx.addIssue({ code: "custom", message: "scheduledFor must be in the future", path: ["scheduledFor"] });
+      } else if (diff > 365 * 24 * 3600 * 1000) {
+        ctx.addIssue({ code: "custom", message: "scheduledFor must be within one year", path: ["scheduledFor"] });
+      }
     }
   });
 

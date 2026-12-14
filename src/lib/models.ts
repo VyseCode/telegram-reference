@@ -99,6 +99,9 @@ const messageSchema = new Schema(
     authorId: { type: Schema.Types.ObjectId, ref: "TwUser", required: true },
     kind: { type: String, enum: ["text", "poll"], default: "text" },
     poll: { type: pollSchema, default: null },
+    status: { type: String, enum: ["sent", "scheduled"], default: "sent" },
+    scheduledFor: { type: Date, default: null },
+    silent: { type: Boolean, default: false },
     body: { type: String, default: "", trim: true, maxlength: 4096 },
     replyToId: { type: Schema.Types.ObjectId, ref: "TwMessage", default: null },
     forwardedFromId: { type: Schema.Types.ObjectId, ref: "TwMessage", default: null },
@@ -116,6 +119,8 @@ const messageSchema = new Schema(
 messageSchema.index({ chatId: 1, createdAt: -1, _id: -1 });
 messageSchema.index({ chatId: 1, seq: 1 });
 messageSchema.index({ authorId: 1, createdAt: -1 });
+messageSchema.index({ status: 1, scheduledFor: 1 });
+messageSchema.index({ chatId: 1, status: 1, scheduledFor: 1 });
 export type MessageDoc = InferSchemaType<typeof messageSchema>;
 export const Message = reg<MessageDoc>("TwMessage", messageSchema);
 
