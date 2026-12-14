@@ -7,6 +7,10 @@ import { escapeRegex } from "./search";
 import { clampLimit, decodeCursor, encodeCursor } from "./pagination";
 import { publicUser, serializeMessage } from "./serialize";
 import { publish } from "./events";
+import { applyVote, buildPollDoc, pollIsClosed, pollPreview, type PollDocLike, type PollInput } from "./polls";
+
+export { buildPollDoc, pollPreview } from "./polls";
+export type { PollInput } from "./polls";
 
 type Member = { userId: mongoose.Types.ObjectId; role: string; joinedAt?: Date; lastReadAt?: Date | null; muted?: boolean };
 type ChatLean = {
@@ -204,7 +208,7 @@ export async function getChat(userId: string, chatId: string) {
     const pm = await Message.findById(chat.pinnedMessageId).lean();
     if (pm && !pm.deletedAt) {
       const au = await hydrateUsers([String(pm.authorId)]);
-      pinned = serializeMessage(pm as never, au.get(String(pm.authorId)) ?? null);
+      pinned = serializeMessage(pm as never, au.get(String(pm.authorId)) ?? null, userId);
     }
   }
   return { ...serializeChat(chat, userId, users), pinnedMessage: pinned };
@@ -283,7 +287,7 @@ export async function listMessages(userId: string, chatId: string, cursorRaw: st
   const page = hasMore ? docs.slice(0, limit) : docs;
   const authorIds = page.map((d) => String(d.authorId));
   const users = await hydrateUsers(authorIds);
-  const messages = page.map((d) => serializeMessage(d as never, users.get(String(d.authorId)) ?? null)).reverse();
+  const messages = page.map((d) => serializeMessage(d as never, users.get(String(d.authorId)) ?? null, userId)).reverse();
   const last = page[page.length - 1];
   const nextCursor = hasMore && last ? encodeCursor(last.createdAt, String(last._id)) : null;
   // channel view bump (fire-and-forget-ish, awaited but cheap)
@@ -293,10 +297,11 @@ export async function listMessages(userId: string, chatId: string, cursorRaw: st
   return { messages, nextCursor, chatType: chat.type };
 }
 
-export async function sendMessage(userId: string, chatId: string, input: { body: string; replyToId?: string; clientMutationId?: string }) {
+export async function sendMessage(userId: string, chatId: string, input: { body?: string; kind?: "text" | "poll"; poll?: PollInput; replyToId?: string; clientMutationId?: string }) {
   const chat = await loadChatVisible(chatId, userId);
   if (chat.type === "channel" && !isAdminOrOwner(chat, userId)) throw forbidden("Only channel admins can post");
   await connectDB();
+  const kind = input.kind ?? "text";
   let replyToId: string | null = null;
   if (input.replyToId) {
     const target = await Message.findOne({ _id: input.replyToId, chatId }).select("_id").lean();
@@ -305,14 +310,58 @@ export async function sendMessage(userId: string, chatId: string, input: { body:
   }
   const updated = await Chat.findOneAndUpdate({ _id: chatId }, { $inc: { seq: 1 } }, { new: true }).select("seq").lean();
   const seq = (updated as unknown as { seq: number })?.seq ?? 1;
+  const pollDoc = kind === "poll" && input.poll ? buildPollDoc(input.poll) : null;
+  const body = kind === "poll" && pollDoc ? pollDoc.question : (input.body ?? "").trim();
   const msg = await Message.create({
-    chatId, authorId: userId, body: input.body.trim(), replyToId, seq,
+    chatId, authorId: userId, kind, poll: pollDoc, body, replyToId, seq,
   });
-  await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: msg.createdAt, lastMessagePreview: input.body.trim().slice(0, 200) } });
+  const preview = pollDoc ? pollPreview(pollDoc) : body.slice(0, 200);
+  await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: msg.createdAt, lastMessagePreview: preview } });
   const users = await hydrateUsers([userId]);
-  const serialized = serializeMessage(msg.toObject() as never, users.get(userId) ?? null);
+  const serialized = serializeMessage(msg.toObject() as never, users.get(userId) ?? null, userId);
   publish({ type: "message.created", entity: serialized, clientMutationId: input.clientMutationId });
   return serialized;
+}
+
+type PollMessageLean = {
+  _id: mongoose.Types.ObjectId; chatId: mongoose.Types.ObjectId; authorId: mongoose.Types.ObjectId;
+  kind?: string; poll?: PollDocLike | null; deletedAt?: Date | null;
+};
+
+async function loadPollMessage(messageId: string, userId: string) {
+  const { msg, chat } = await loadMessageVisible(messageId, userId);
+  const m = msg as unknown as PollMessageLean;
+  if (m.deletedAt) throw badRequest("Message is deleted");
+  if (m.kind !== "poll" || !m.poll) throw badRequest("Message is not a poll");
+  return { msg: m, chat };
+}
+
+export async function voteOnPoll(userId: string, messageId: string, optionIds: string[]) {
+  const { msg } = await loadPollMessage(messageId, userId);
+  const poll = msg.poll as PollDocLike;
+  if (pollIsClosed(poll)) throw badRequest("This poll is closed");
+  const next = applyVote(poll, userId, optionIds);
+  if (!next) {
+    const validIds = new Set(poll.options.map((o) => o.id));
+    if (optionIds.some((id) => !validIds.has(id))) throw badRequest("Unknown poll option");
+    throw badRequest(poll.multipleAnswers ? "Invalid option selection" : "Select exactly one option");
+  }
+  const updated = await Message.findByIdAndUpdate(messageId, { $set: { "poll.votes": next } }, { new: true }).lean();
+  const users = await hydrateUsers([String(updated!.authorId)]);
+  return serializeMessage(updated as never, users.get(String(updated!.authorId)) ?? null, userId);
+}
+
+export async function closePoll(userId: string, messageId: string) {
+  const { msg, chat } = await loadPollMessage(messageId, userId);
+  const isAuthor = String(msg.authorId) === userId;
+  if (!isAuthor && !isAdminOrOwner(chat, userId)) throw forbidden("Only the poll author or a chat admin can close this poll");
+  const poll = msg.poll as PollDocLike;
+  if (!poll.closedAt) {
+    await Message.updateOne({ _id: messageId }, { $set: { "poll.closedAt": new Date() } });
+  }
+  const updated = await Message.findById(messageId).lean();
+  const users = await hydrateUsers([String(updated!.authorId)]);
+  return serializeMessage(updated as never, users.get(String(updated!.authorId)) ?? null, userId);
 }
 
 async function loadMessageVisible(messageId: string, userId: string) {
@@ -328,9 +377,10 @@ export async function editMessage(userId: string, messageId: string, body: strin
   const { msg } = await loadMessageVisible(messageId, userId);
   if (String(msg.authorId) !== userId) throw forbidden("You can only edit your own messages");
   if (msg.deletedAt) throw badRequest("Message is deleted");
+  if ((msg as unknown as PollMessageLean).kind === "poll") throw badRequest("Polls cannot be edited");
   const updated = await Message.findByIdAndUpdate(messageId, { $set: { body: body.trim(), editedAt: new Date() } }, { new: true }).lean();
   const users = await hydrateUsers([userId]);
-  return serializeMessage(updated as never, users.get(userId) ?? null);
+  return serializeMessage(updated as never, users.get(userId) ?? null, userId);
 }
 
 export async function deleteMessage(userId: string, messageId: string) {
@@ -357,7 +407,7 @@ export async function reactToMessage(userId: string, messageId: string, emoji: s
   }
   const updated = await Message.findByIdAndUpdate(messageId, { $set: { reactions: next } }, { new: true }).lean();
   const users = await hydrateUsers([String(updated!.authorId)]);
-  return serializeMessage(updated as never, users.get(String(updated!.authorId)) ?? null);
+  return serializeMessage(updated as never, users.get(String(updated!.authorId)) ?? null, userId);
 }
 
 export async function forwardMessage(userId: string, messageId: string, toChatId: string) {
@@ -368,14 +418,22 @@ export async function forwardMessage(userId: string, messageId: string, toChatId
   const author = await hydrateUsers([String(msg.authorId)]);
   const updated = await Chat.findOneAndUpdate({ _id: toChatId }, { $inc: { seq: 1 } }, { new: true }).select("seq").lean();
   const seq = (updated as unknown as { seq: number })?.seq ?? 1;
+  const src = msg as unknown as PollMessageLean;
+  const isPoll = src.kind === "poll" && !!src.poll;
+  // Forwarded polls start fresh: votes and close state do not carry over.
+  const pollCopy = isPoll
+    ? { ...(src.poll as PollDocLike), votes: [], closedAt: null }
+    : null;
   const created = await Message.create({
     chatId: toChatId, authorId: userId, body: msg.body,
+    kind: isPoll ? "poll" : "text", poll: pollCopy,
     forwardedFromId: msg._id, forwardedFromName: author.get(String(msg.authorId))?.name ?? "",
     seq,
   });
-  await Chat.updateOne({ _id: toChatId }, { $set: { lastMessageAt: created.createdAt, lastMessagePreview: msg.body.slice(0, 200) } });
+  const preview = pollCopy ? pollPreview(pollCopy) : msg.body.slice(0, 200);
+  await Chat.updateOne({ _id: toChatId }, { $set: { lastMessageAt: created.createdAt, lastMessagePreview: preview } });
   const users = await hydrateUsers([userId]);
-  return serializeMessage(created.toObject() as never, users.get(userId) ?? null);
+  return serializeMessage(created.toObject() as never, users.get(userId) ?? null, userId);
 }
 
 export async function pinMessage(userId: string, chatId: string, messageId: string | null) {
@@ -416,7 +474,7 @@ export async function searchAll(userId: string, qRaw: string) {
   return {
     chats: chatDocs.map((c) => ({ id: String(c._id), type: c.type, title: c.title, description: c.description, memberCount: c.memberCount })),
     people: peopleDocs.map((p) => publicUser(p)),
-    messages: msgDocs.map((m) => ({ ...serializeMessage(m as never, users.get(String(m.authorId)) ?? null), snippet: String(m.body).slice(0, 160) })),
+    messages: msgDocs.map((m) => ({ ...serializeMessage(m as never, users.get(String(m.authorId)) ?? null, userId), snippet: String(m.body).slice(0, 160) })),
   };
 }
 

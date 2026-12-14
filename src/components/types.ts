@@ -16,8 +16,26 @@ export type Chat = {
 
 export type Reaction = { userId: string; emoji: string };
 
+export type PollOptionResult = { id: string; text: string; votes: number; percent: number };
+
+export type Poll = {
+  question: string;
+  options: PollOptionResult[];
+  multipleAnswers: boolean;
+  isQuiz: boolean;
+  correctOptionId: string | null;
+  explanation: string;
+  closesAt: string | null;
+  closedAt: string | null;
+  closed: boolean;
+  totalVoters: number;
+  myOptionIds: string[];
+};
+
 export type Message = {
   id: string; chatId: string; authorId: string; authorName: string; authorUsername: string;
+  kind: "text" | "poll";
+  poll: Poll | null;
   body: string; deleted: boolean; replyToId: string | null;
   forwardedFromId: string | null; forwardedFromName: string;
   reactions: Reaction[]; readBy: string[]; views: number;
