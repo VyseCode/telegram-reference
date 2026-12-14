@@ -24,6 +24,8 @@ A three-pane dark messaging app: chat list with folders on the left, conversatio
 - Emoji reactions (toggle, grouped chips with counts), pin/unpin with pinned bar
 - Read ticks (✓ sent / ✓✓ read), channel view counters, day dividers, grouped bubbles
 - Cursor pagination for older messages (clamped limit 1–100)
+- **Polls & quizzes**: create polls (2–10 options, optional multiple answers, optional close time) and quiz-mode polls with one correct answer + explanation from the composer 📊 button; vote/change/retract with live percentage bars; quiz answers stay hidden until you vote or the poll closes; channel polls are admin-only like posts
+- **Scheduled & silent messages**: schedule a message for later (future, ≤1 year) or send silently (🔕) from the send-button options; scheduled messages are visible only to you in a Scheduled view (edit/cancel anytime) and are delivered lazily on read — no background worker
 
 **Discovery & profile**
 - Global search across people, chats, and messages (`escapeRegex`, min 2 chars, ≤100 chars)
@@ -75,7 +77,7 @@ Uniform password: `Demo1234!` (bcrypt-hashed in DB). Seed creates 16 users total
 | `ben_okafor@telewave.example.test` | group owner | Open **Wave News**, react to a post |
 | `cleo_martins@telewave.example.test` | channel owner | Post to **Makers Daily** |
 
-Seeded world: 16 users, 10 chats (3 DMs, 2 groups, 2 channels, 3 Saved Messages), 65 messages, 6 stories.
+Seeded world: 16 users, 10 chats (3 DMs, 2 groups, 2 channels, 3 Saved Messages), 65 messages, 6 stories — plus a Design Systems group poll, a Wave News channel quiz, one scheduled reminder, and one silent note.
 
 ## Checks
 
@@ -84,7 +86,7 @@ npm run lint
 npm run typecheck
 npm test
 npm run build
-npm run seed   # counts: users=16 chats=10 messages=65 stories=6
+npm run seed   # counts: users=16 chats=10 messages=69 stories=6 (fresh DB)
 npm run seed   # identical counts — idempotence proof
 PORT=4001 npm run start &
 BASE_URL=http://127.0.0.1:4001 npm run smoke
@@ -110,6 +112,10 @@ BASE_URL=http://127.0.0.1:4001 npm run smoke
 | POST | `/api/messages/:id/delete` | author/admin | Soft-delete |
 | POST | `/api/messages/:id/react` | member | Toggle reaction |
 | POST | `/api/messages/:id/forward` | member | Forward to a chat |
+| POST | `/api/messages/:id/vote` | member | Vote on a poll (`{optionIds}`; re-voting retracts/changes) |
+| POST | `/api/messages/:id/poll/close` | author/admin | Close a poll |
+| GET | `/api/chats/:id/scheduled` | member | My scheduled messages in a chat |
+| PATCH/DELETE | `/api/messages/:id/schedule` | author | Edit/cancel a scheduled message |
 | GET | `/api/search?q=` | yes | People + chats + messages |
 | GET | `/api/contacts?q=` | yes | People list/search |
 | GET/PATCH | `/api/users` | yes | People search / update my profile |
@@ -126,6 +132,7 @@ Real: auth, authorization, CRUD, pagination, counters, search, seed. Simulated (
 
 - No realtime push: lists/conversation poll every 8s; typing indicators are not implemented
 - No media uploads, voice/video, calls, bots, stickers, or secret chats
+- Scheduled delivery is lazy (promoted on read), so a due message appears when someone next opens the chat or list — there is no background worker or push
 - Channels/groups are private-by-membership (no public `@username` directory or join links)
 - Presence is a 5-minute `lastSeenAt` heuristic, not live sockets
 - Single-device sessions only (stateless JWT, no session list/revocation)

@@ -49,3 +49,9 @@ Brand: **Telewave** (fictional). Inspired by Telegram Web; not affiliated. Port 
 | 43 | Forwarded-from label | member | show origin | message.forwardedFrom | bubble | — | 2 |
 | 44 | Edited label | author | "(edited)" | message.editedAt | bubble | — | 2 |
 | 45 | Chat search in list | user | filter chats by title | client | search input | — | 2 |
+| 46 | Polls | member | composer 📊 → question/options → vote | POST messages {kind:poll}, POST /api/messages/:id/vote | poll bubble w/ bars | channel admin-only, closed/deadline | 1 |
+| 47 | Quizzes | member | quiz mode, one correct answer | poll.isQuiz + correctOptionId | answer reveal after vote/close | hidden until voted/closed | 1 |
+| 48 | Close poll | author/admin | close button on poll bubble | POST /api/messages/:id/poll/close | poll bubble | member 403, non-member 404 | 1 |
+| 49 | Scheduled messages | author | send options → pick time | POST messages {scheduledFor}, GET /api/chats/:id/scheduled | Scheduled modal | author-only until due, lazy promotion | 1 |
+| 50 | Reschedule/cancel | author | edit time/body or cancel send | PATCH/DELETE /api/messages/:id/schedule | Scheduled modal | others 404 | 1 |
+| 51 | Silent messages | member | send options → silent toggle | POST messages {silent} | 🔕 marker in bubble meta | excluded from fan-out seam | 2 |
