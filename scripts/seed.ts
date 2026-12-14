@@ -140,7 +140,8 @@ async function addMessage(chatId: mongoose.Types.ObjectId, authorId: mongoose.Ty
   const seq = ((chat as unknown as { seq: number })?.seq ?? 0) + 1;
   await Chat.updateOne({ _id: chatId }, { $set: { seq } });
   const msg = await Message.create({ chatId, authorId, body, seedKey, seq, createdAt, updatedAt: createdAt, ...extra });
-  await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: createdAt, lastMessagePreview: body.slice(0, 200) } });
+  const preview = extra.kind === "poll" && extra.poll ? `📊 Poll: ${body}`.slice(0, 200) : body.slice(0, 200);
+  await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: createdAt, lastMessagePreview: preview } });
   return msg.toObject();
 }
 
@@ -216,6 +217,62 @@ async function main() {
   for (let i = 0; i < 5; i++) {
     const at = new Date(now - (5 - i) * day - 3600 * 1000);
     await addMessage(makers._id as mongoose.Types.ObjectId, cleo._id as mongoose.Types.ObjectId, CHANNEL_POSTS[(i + 2) % CHANNEL_POSTS.length], `channel:makers:${i}`, at, { views: 12 + i * 9 });
+  }
+
+  // Polls & quizzes (fictional demo content)
+  const pollQuestion = "Where should the team offsite be?";
+  const existingPoll = await Message.findOne({ seedKey: "poll:design:offsite" }).lean();
+  if (!existingPoll) {
+    await addMessage(design._id as mongoose.Types.ObjectId, ava._id as mongoose.Types.ObjectId, pollQuestion, "poll:design:offsite", new Date(now - 3 * 3600 * 1000), {
+      kind: "poll",
+      poll: {
+        question: pollQuestion,
+        options: [
+          { id: "opt_1", text: "Lisbon" },
+          { id: "opt_2", text: "Kyoto" },
+          { id: "opt_3", text: "Banff" },
+        ],
+        multipleAnswers: false,
+        isQuiz: false,
+        correctOptionId: null,
+        explanation: "",
+        closesAt: null,
+        closedAt: null,
+        votes: [
+          { userId: ben._id, optionIds: ["opt_1"] },
+          { userId: cleo._id, optionIds: ["opt_1"] },
+          { userId: users[3]._id, optionIds: ["opt_2"] },
+          { userId: users[4]._id, optionIds: ["opt_3"] },
+        ],
+      },
+    });
+  }
+  const quizQuestion = "Which CSS property creates a stacking context?";
+  const existingQuiz = await Message.findOne({ seedKey: "quiz:wave:css" }).lean();
+  if (!existingQuiz) {
+    await addMessage(wave._id as mongoose.Types.ObjectId, ava._id as mongoose.Types.ObjectId, quizQuestion, "quiz:wave:css", new Date(now - 2 * day), {
+      kind: "poll",
+      views: 128,
+      poll: {
+        question: quizQuestion,
+        options: [
+          { id: "opt_1", text: "z-index alone" },
+          { id: "opt_2", text: "opacity < 1" },
+          { id: "opt_3", text: "position: static" },
+        ],
+        multipleAnswers: false,
+        isQuiz: true,
+        correctOptionId: "opt_2",
+        explanation: "opacity below 1 forces a new stacking context (as do transforms and will-change).",
+        closesAt: null,
+        closedAt: null,
+        votes: [
+          { userId: ben._id, optionIds: ["opt_2"] },
+          { userId: cleo._id, optionIds: ["opt_1"] },
+          { userId: users[5]._id, optionIds: ["opt_2"] },
+        ],
+      },
+    });
   }
 
   // Saved Messages content for Ava
