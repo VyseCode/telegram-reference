@@ -238,6 +238,82 @@ export function PollComposerModal({ onClose, onCreate, busy }: {
   );
 }
 
+export function ScheduledModal({ messages, onClose, onEdit, onCancel, notify }: {
+  messages: import("./types").Message[];
+  onClose: () => void;
+  onEdit: (m: import("./types").Message, patch: { body?: string; scheduledFor?: string; silent?: boolean }) => Promise<boolean>;
+  onCancel: (m: import("./types").Message) => void;
+  notify: (m: string) => void;
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editBody, setEditBody] = useState("");
+  const [editWhen, setEditWhen] = useState("");
+  const [editSilent, setEditSilent] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  function startEdit(m: import("./types").Message) {
+    setEditingId(m.id);
+    setEditBody(m.body);
+    setEditSilent(m.silent);
+    if (m.scheduledFor) {
+      const d = new Date(m.scheduledFor);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      setEditWhen(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+    } else {
+      setEditWhen("");
+    }
+  }
+  async function save(m: import("./types").Message) {
+    if (!editBody.trim()) { notify("Message body cannot be empty"); return; }
+    setBusy(true);
+    const ok = await onEdit(m, {
+      body: editBody.trim(),
+      silent: editSilent,
+      ...(editWhen ? { scheduledFor: new Date(editWhen).toISOString() } : {}),
+    });
+    setBusy(false);
+    if (ok) setEditingId(null);
+  }
+  return (
+    <Modal title="Scheduled messages" onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <p className="text-[13px] text-[var(--text-muted)]">Only you can see these until they are delivered. Due messages appear in the chat automatically.</p>
+        {messages.length === 0 ? (
+          <p className="py-4 text-center text-sm text-[var(--text-muted)]">No scheduled messages in this chat.</p>
+        ) : messages.map((m) => (
+          <div key={m.id} className="rounded-[var(--radius-md)] bg-[var(--bg-input)] px-3 py-2.5">
+            {editingId === m.id ? (
+              <div className="flex flex-col gap-2">
+                <textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={2} aria-label="Scheduled message text" className="w-full rounded-[var(--radius-md)] bg-black/25 px-2.5 py-1.5 text-[14px] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]" />
+                <input type="datetime-local" value={editWhen} onChange={(e) => setEditWhen(e.target.value)} aria-label="Send at" className="h-10 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none" />
+                <label className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
+                  <input type="checkbox" checked={editSilent} onChange={(e) => setEditSilent(e.target.checked)} className="h-4 w-4 accent-[var(--accent)]" /> Send silently
+                </label>
+                <div className="flex gap-2">
+                  <button onClick={() => void save(m)} disabled={busy} className="rounded-full bg-[var(--accent)] px-3 py-1 text-[13px] font-medium text-white disabled:opacity-50">Save</button>
+                  <button onClick={() => setEditingId(null)} className="rounded-full px-3 py-1 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <p className="whitespace-pre-wrap break-words text-[14px]">{m.body}</p>
+                <p className="mt-1 text-[12px] text-[var(--text-muted)]">
+                  Sends {m.scheduledFor ? new Date(m.scheduledFor).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—"}
+                  {m.silent ? " · silently 🔕" : ""}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button onClick={() => startEdit(m)} className="rounded-full bg-[var(--bg-panel)] px-3 py-1 text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]">Edit</button>
+                  <button onClick={() => onCancel(m)} className="rounded-full px-3 py-1 text-[13px] font-medium text-[var(--danger)] hover:bg-[var(--bg-hover)]">Cancel send</button>
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
 export function StoryViewer({ story, onClose, onOpenChat }: { story: { userName: string; caption: string; hue: number; avatarHue: number; userId: string }; onClose: () => void; onOpenChat: (userId: string) => void }) {
   return (
     <Modal title={story.userName} onClose={onClose}>

@@ -6,7 +6,7 @@ import { AuthScreen } from "./AuthScreen";
 import { ChatList } from "./ChatList";
 import { MessageList } from "./MessageList";
 import { InfoPanel } from "./InfoPanel";
-import { ForwardModal, NewChatModal, PollComposerModal, SettingsModal, StoryViewer, type PollDraft } from "./Modals";
+import { ForwardModal, NewChatModal, PollComposerModal, ScheduledModal, SettingsModal, StoryViewer, type PollDraft } from "./Modals";
 import { SearchOverlay } from "./SearchOverlay";
 import { Avatar, IconButton, Modal, PrimaryButton, Toast } from "./ui/primitives";
 import { BackIcon, BookmarkIcon, CloseIcon, LogoutIcon, MegaphoneIcon, MoreIcon, PhoneIcon, PinIcon, SearchIcon, SendIcon, SettingsIcon, SmileIcon, UsersIcon, WaveLogo } from "./icons";
@@ -36,6 +36,11 @@ export function TelewaveApp() {
   const [showEmoji, setShowEmoji] = useState(false);
   const [showPoll, setShowPoll] = useState(false);
   const [pollBusy, setPollBusy] = useState(false);
+  const [silentSend, setSilentSend] = useState(false);
+  const [scheduleWhen, setScheduleWhen] = useState("");
+  const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const [scheduled, setScheduled] = useState<Message[]>([]);
+  const [showScheduled, setShowScheduled] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState<Chat | null>(null);
   const [mobileChat, setMobileChat] = useState(false);
   const pollRef = useRef<number | null>(null);
@@ -104,7 +109,11 @@ export function TelewaveApp() {
     setMobileChat(true);
     setReplyTo(null);
     setDraft("");
+    setScheduleWhen("");
+    setSilentSend(false);
+    setShowScheduleMenu(false);
     await loadMessages(chat.id);
+    void loadScheduled(chat.id);
     await api.post(`/api/chats/${chat.id}/read`);
     void loadChats();
   }
@@ -120,19 +129,50 @@ export function TelewaveApp() {
     }
   }
 
+  const loadScheduled = useCallback(async (chatId: string) => {
+    const res = await api.get<Message[]>(`/api/chats/${chatId}/scheduled`);
+    if (res.ok) setScheduled(res.data);
+    return res.ok ? res.data : [];
+  }, []);
+
   async function send() {
     const body = draft.trim();
     if (!body || !selected) return;
     const res = await api.post<Message>(`/api/chats/${selected.id}/messages`, {
       body,
-      ...(replyTo ? { replyToId: replyTo.id } : {}),
+      ...(silentSend ? { silent: true } : {}),
+      ...(scheduleWhen ? { scheduledFor: new Date(scheduleWhen).toISOString() } : {}),
+      ...(replyTo && !scheduleWhen ? { replyToId: replyTo.id } : {}),
       clientMutationId: `cm-${Date.now()}`,
     });
     if (!res.ok) { notify(res.error.message); return; }
-    setMessages((prev) => [...prev, res.data]);
+    if (res.data.status === "scheduled") {
+      notify(`Scheduled for ${res.data.scheduledFor ? new Date(res.data.scheduledFor).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "later"}`);
+      void loadScheduled(selected.id);
+    } else {
+      setMessages((prev) => [...prev, res.data]);
+    }
     setDraft("");
     setReplyTo(null);
+    setScheduleWhen("");
+    setShowScheduleMenu(false);
     void loadChats();
+  }
+
+  async function handleEditScheduled(m: Message, patch: { body?: string; scheduledFor?: string; silent?: boolean }): Promise<boolean> {
+    const res = await api.patch<Message>(`/api/messages/${m.id}/schedule`, patch);
+    if (!res.ok) { notify(res.error.message); return false; }
+    setScheduled((prev) => prev.map((x) => (x.id === m.id ? res.data : x)));
+    notify("Scheduled message updated");
+    return true;
+  }
+
+  async function handleCancelScheduled(m: Message) {
+    const res = await fetch(`/api/messages/${m.id}/schedule`, { method: "DELETE", credentials: "include" });
+    const body = await res.json().catch(() => ({ error: { code: "error", message: "Request failed" } }));
+    if (!res.ok) { notify(body.error?.message ?? "Could not cancel"); return; }
+    setScheduled((prev) => prev.filter((x) => x.id !== m.id));
+    notify("Scheduled message cancelled");
   }
 
   async function handleCreatePoll(draft: PollDraft) {
@@ -387,6 +427,13 @@ export function TelewaveApp() {
 
             {canPost ? (
               <div className="relative shrink-0 bg-[var(--bg-panel)] px-2 pb-2 pt-1.5 sm:px-3">
+                {scheduled.length > 0 ? (
+                  <div className="mb-1.5 flex justify-end">
+                    <button onClick={() => setShowScheduled(true)} className="rounded-full bg-[var(--bg-input)] px-3 py-1 text-[12px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]">
+                      🕐 {scheduled.length} scheduled
+                    </button>
+                  </div>
+                ) : null}
                 {showEmoji ? (
                   <div className="anim-pop absolute bottom-16 left-3 z-20 flex gap-1 rounded-full bg-[var(--bg-input)] px-2 py-1.5 shadow-xl" role="group" aria-label="Emoji picker">
                     {REACTIONS.map((e) => (
@@ -407,10 +454,38 @@ export function TelewaveApp() {
                   />
                   <IconButton label="Create poll" onClick={() => setShowPoll(true)}><span aria-hidden className="text-lg leading-none">📊</span></IconButton>
                   <IconButton label="Attach (simulated)" onClick={() => notify("Attachments are simulated in this demo")}><span aria-hidden className="text-lg leading-none">📎</span></IconButton>
-                  <button type="button" onClick={() => void send()} disabled={!draft.trim()} aria-label="Send message" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white transition-all hover:bg-[var(--accent-hover)] disabled:opacity-40 active:scale-[0.96]">
-                    <SendIcon size={19} />
-                  </button>
+                  <div className="relative shrink-0">
+                    <button type="button" onClick={() => void send()} disabled={!draft.trim()} aria-label={scheduleWhen ? "Schedule message" : "Send message"} className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent)] text-white transition-all hover:bg-[var(--accent-hover)] disabled:opacity-40 active:scale-[0.96]">
+                      {scheduleWhen ? <span aria-hidden className="text-[17px] leading-none">🕐</span> : <SendIcon size={19} />}
+                    </button>
+                    <button type="button" onClick={() => setShowScheduleMenu((v) => !v)} aria-label="Send options: schedule or send silently" aria-expanded={showScheduleMenu} className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--bg-input)] text-[11px] text-[var(--text-secondary)] shadow hover:text-[var(--text-primary)]">
+                      <span aria-hidden>▾</span>
+                    </button>
+                    {showScheduleMenu ? (
+                      <div className="anim-pop absolute bottom-14 right-0 z-20 w-64 rounded-[var(--radius-md)] bg-[var(--bg-panel)] p-3 shadow-2xl" role="group" aria-label="Send options">
+                        <label className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+                          <input type="checkbox" checked={silentSend} onChange={(e) => setSilentSend(e.target.checked)} className="h-4 w-4 accent-[var(--accent)]" />
+                          Send silently 🔕
+                        </label>
+                        <div className="mt-2.5 flex flex-col gap-1.5">
+                          <label htmlFor="schedule-at" className="text-[13px] font-medium text-[var(--text-secondary)]">Schedule for</label>
+                          <input id="schedule-at" type="datetime-local" value={scheduleWhen} onChange={(e) => setScheduleWhen(e.target.value)} className="h-10 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none" />
+                          {scheduleWhen ? (
+                            <button type="button" onClick={() => setScheduleWhen("")} className="self-start text-[12px] font-medium text-[var(--accent)] hover:underline">Clear schedule</button>
+                          ) : (
+                            <p className="text-[12px] text-[var(--text-muted)]">Leave empty to send now. Scheduled messages are visible only to you until delivered.</p>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
+                {silentSend || scheduleWhen ? (
+                  <p className="mt-1 px-1 text-[12px] text-[var(--text-muted)]">
+                    {scheduleWhen ? `Will send at ${new Date(scheduleWhen).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "Sending silently — no notification ping"}
+                    {scheduleWhen && silentSend ? " · silently 🔕" : ""}
+                  </p>
+                ) : null}
               </div>
             ) : (
               <div className="shrink-0 bg-[var(--bg-panel)] px-4 py-3 text-center text-[13px] text-[var(--text-muted)]">
@@ -500,6 +575,15 @@ export function TelewaveApp() {
         />
       ) : null}
       {showPoll && selected ? <PollComposerModal onClose={() => setShowPoll(false)} onCreate={handleCreatePoll} busy={pollBusy} /> : null}
+      {showScheduled && selected ? (
+        <ScheduledModal
+          messages={scheduled}
+          onClose={() => setShowScheduled(false)}
+          onEdit={handleEditScheduled}
+          onCancel={handleCancelScheduled}
+          notify={notify}
+        />
+      ) : null}
       {forwardFor ? <ForwardModal chats={chats} onClose={() => setForwardFor(null)} onPick={handleForward} /> : null}
       {storyFor ? <StoryViewer story={storyFor} onClose={() => setStoryFor(null)} onOpenChat={(uid) => void openDmWith(uid)} /> : null}
       {confirmLeave ? (

@@ -248,6 +248,7 @@ export function MessageList({
                       <p className="whitespace-pre-wrap break-words text-[15px] leading-snug">{m.body}</p>
                     )}
                     <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-white/60">
+                      {m.silent ? <span aria-label="Sent silently" title="Sent silently">🔕</span> : null}
                       {m.editedAt ? <span>edited</span> : null}
                       {chatType === "channel" ? (
                         <span className="inline-flex items-center gap-1"><EyeIcon size={13} /> {m.views}</span>

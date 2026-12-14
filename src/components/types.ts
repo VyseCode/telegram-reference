@@ -36,6 +36,9 @@ export type Message = {
   id: string; chatId: string; authorId: string; authorName: string; authorUsername: string;
   kind: "text" | "poll";
   poll: Poll | null;
+  status: "sent" | "scheduled";
+  scheduledFor: string | null;
+  silent: boolean;
   body: string; deleted: boolean; replyToId: string | null;
   forwardedFromId: string | null; forwardedFromName: string;
   reactions: Reaction[]; readBy: string[]; views: number;
