@@ -8,6 +8,7 @@ import { clampLimit, decodeCursor, encodeCursor } from "./pagination";
 import { publicUser, serializeMessage } from "./serialize";
 import { publish } from "./events";
 import { applyVote, buildPollDoc, pollIsClosed, pollPreview, type PollDocLike, type PollInput } from "./polls";
+import { compareScheduled, dueScheduled, validateScheduledFor } from "./scheduling";
 
 export { buildPollDoc, pollPreview } from "./polls";
 export type { PollInput } from "./polls";
@@ -46,6 +47,41 @@ async function hydrateUsers(ids: string[]) {
   const map = new Map<string, { name: string; username: string; avatarHue: number; bio: string; lastSeenAt: Date | null }>();
   for (const d of docs) map.set(String(d._id), { name: d.name, username: d.username, avatarHue: d.avatarHue ?? 200, bio: d.bio ?? "", lastSeenAt: d.lastSeenAt ?? null });
   return map;
+}
+
+/**
+ * Lazily promote due scheduled messages in a chat: flip status to "sent",
+ * assign the next per-chat seq values in scheduled-time order, and refresh
+ * the chat preview. Idempotent — the status filter makes repeat calls no-ops.
+ * Returns the promoted message ids.
+ */
+export async function promoteDueScheduled(chatId: string, now: Date = new Date()): Promise<string[]> {
+  const due = await Message.find({ chatId, status: "scheduled", scheduledFor: { $lte: now } })
+    .select("_id chatId authorId status scheduledFor seq")
+    .lean();
+  const ready = dueScheduled(due as never, now).sort(compareScheduled);
+  if (!ready.length) return [];
+  const promoted: string[] = [];
+  for (const m of ready) {
+    const updated = await Chat.findOneAndUpdate({ _id: chatId }, { $inc: { seq: 1 } }, { new: true }).select("seq").lean();
+    const seq = (updated as unknown as { seq: number })?.seq ?? 0;
+    const res = await Message.updateOne(
+      { _id: m._id, status: "scheduled" },
+      { $set: { status: "sent", seq, createdAt: now, updatedAt: now } }
+    );
+    if (res.modifiedCount > 0) promoted.push(String(m._id));
+  }
+  if (promoted.length) {
+    const last = await Message.findOne({ _id: promoted[promoted.length - 1] }).select("body kind poll createdAt").lean();
+    if (last) {
+      const preview = (last as unknown as PollMessageLean).kind === "poll" && (last as unknown as PollMessageLean).poll
+        ? pollPreview((last as unknown as PollMessageLean).poll as PollDocLike)
+        : String(last.body ?? "").slice(0, 200);
+      await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: (last as { createdAt: Date }).createdAt, lastMessagePreview: preview } });
+    }
+    publish({ type: "message.scheduled.promoted", entity: { chatId, ids: promoted } });
+  }
+  return promoted;
 }
 
 function dmTitle(chat: ChatLean, userId: string, users: Map<string, { name: string }>) {
@@ -177,6 +213,10 @@ function serializeChat(chat: ChatLean, userId: string, users: Map<string, { name
 
 export async function listChats(userId: string) {
   await connectDB();
+  // Promote any due scheduled messages across my chats so previews/unread
+  // counts reflect deliveries without a background worker.
+  const myChatIds = await Chat.find({ "members.userId": userId }).select("_id").lean();
+  for (const c of myChatIds) await promoteDueScheduled(String(c._id));
   const chats = (await Chat.find({ "members.userId": userId }).sort({ lastMessageAt: -1, updatedAt: -1 }).limit(200).lean()) as unknown as ChatLean[];
   const ids = new Set<string>();
   for (const c of chats) for (const m of c.members) ids.add(String(m.userId));
@@ -188,6 +228,7 @@ export async function listChats(userId: string) {
       chatId: { $in: chats.map((c) => c._id) },
       authorId: { $ne: userId },
       deletedAt: null,
+      status: { $ne: "scheduled" },
     }).select("chatId createdAt").lean();
     for (const c of chats) {
       const me = myMember(c, userId);
@@ -276,9 +317,10 @@ export async function joinChat(userId: string, chatId: string) {
 export async function listMessages(userId: string, chatId: string, cursorRaw: string | null, limitRaw: string | null) {
   const chat = await loadChatVisible(chatId, userId);
   await connectDB();
+  await promoteDueScheduled(chatId);
   const limit = clampLimit(limitRaw, 40, 100);
   const cursor = decodeCursor(cursorRaw);
-  const filter: Record<string, unknown> = { chatId };
+  const filter: Record<string, unknown> = { chatId, status: { $ne: "scheduled" } };
   if (cursor) {
     filter.$or = [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor.id } }];
   }
@@ -297,23 +339,44 @@ export async function listMessages(userId: string, chatId: string, cursorRaw: st
   return { messages, nextCursor, chatType: chat.type };
 }
 
-export async function sendMessage(userId: string, chatId: string, input: { body?: string; kind?: "text" | "poll"; poll?: PollInput; replyToId?: string; clientMutationId?: string }) {
+export async function sendMessage(userId: string, chatId: string, input: { body?: string; kind?: "text" | "poll"; poll?: PollInput; scheduledFor?: string; silent?: boolean; replyToId?: string; clientMutationId?: string }) {
   const chat = await loadChatVisible(chatId, userId);
   if (chat.type === "channel" && !isAdminOrOwner(chat, userId)) throw forbidden("Only channel admins can post");
   await connectDB();
   const kind = input.kind ?? "text";
+  let scheduledAt: Date | null = null;
+  if (input.scheduledFor) {
+    if (kind === "poll") throw badRequest("Polls cannot be scheduled");
+    if (input.replyToId) throw badRequest("Scheduled messages cannot be replies");
+    const v = validateScheduledFor(input.scheduledFor);
+    if (!v.ok) throw badRequest(v.message);
+    scheduledAt = v.at;
+  }
   let replyToId: string | null = null;
   if (input.replyToId) {
-    const target = await Message.findOne({ _id: input.replyToId, chatId }).select("_id").lean();
+    const target = await Message.findOne({ _id: input.replyToId, chatId, status: { $ne: "scheduled" } }).select("_id").lean();
     if (!target) throw badRequest("Reply target not found in this chat");
     replyToId = input.replyToId;
   }
-  const updated = await Chat.findOneAndUpdate({ _id: chatId }, { $inc: { seq: 1 } }, { new: true }).select("seq").lean();
-  const seq = (updated as unknown as { seq: number })?.seq ?? 1;
   const pollDoc = kind === "poll" && input.poll ? buildPollDoc(input.poll) : null;
   const body = kind === "poll" && pollDoc ? pollDoc.question : (input.body ?? "").trim();
+  const silent = !!input.silent;
+  if (scheduledAt) {
+    // Scheduled messages are author-only until due: no seq, no preview bump,
+    // no publish fan-out. Promotion assigns seq/preview lazily on read.
+    const msg = await Message.create({
+      chatId, authorId: userId, kind: "text", poll: null, body,
+      status: "scheduled", scheduledFor: scheduledAt, silent, replyToId: null, seq: 0,
+    });
+    const users = await hydrateUsers([userId]);
+    const serialized = serializeMessage(msg.toObject() as never, users.get(userId) ?? null, userId);
+    publish({ type: "message.scheduled", entity: serialized, clientMutationId: input.clientMutationId });
+    return serialized;
+  }
+  const updated = await Chat.findOneAndUpdate({ _id: chatId }, { $inc: { seq: 1 } }, { new: true }).select("seq").lean();
+  const seq = (updated as unknown as { seq: number })?.seq ?? 1;
   const msg = await Message.create({
-    chatId, authorId: userId, kind, poll: pollDoc, body, replyToId, seq,
+    chatId, authorId: userId, kind, poll: pollDoc, body, replyToId, seq, silent,
   });
   const preview = pollDoc ? pollPreview(pollDoc) : body.slice(0, 200);
   await Chat.updateOne({ _id: chatId }, { $set: { lastMessageAt: msg.createdAt, lastMessagePreview: preview } });
@@ -321,6 +384,51 @@ export async function sendMessage(userId: string, chatId: string, input: { body?
   const serialized = serializeMessage(msg.toObject() as never, users.get(userId) ?? null, userId);
   publish({ type: "message.created", entity: serialized, clientMutationId: input.clientMutationId });
   return serialized;
+}
+
+export async function listScheduledMessages(userId: string, chatId: string) {
+  const chat = await loadChatVisible(chatId, userId);
+  void chat;
+  await connectDB();
+  await promoteDueScheduled(chatId);
+  const docs = await Message.find({ chatId, authorId: userId, status: "scheduled", deletedAt: null })
+    .sort({ scheduledFor: 1, _id: 1 })
+    .lean();
+  const users = await hydrateUsers([userId]);
+  return docs.map((d) => serializeMessage(d as never, users.get(userId) ?? null, userId));
+}
+
+async function loadScheduledOwned(messageId: string, userId: string) {
+  await connectDB();
+  const msg = await Message.findById(messageId).lean();
+  // Ownership-hiding: scheduled messages are invisible to everyone but the
+  // author, so any other viewer (or a non-scheduled id) gets a plain 404.
+  if (!msg || String(msg.authorId) !== userId || (msg as unknown as { status?: string }).status !== "scheduled") {
+    throw notFound("Message not found");
+  }
+  return msg;
+}
+
+export async function rescheduleMessage(userId: string, messageId: string, patch: { body?: string; scheduledFor?: string; silent?: boolean }) {
+  const msg = await loadScheduledOwned(messageId, userId);
+  const set: Record<string, unknown> = {};
+  if (patch.body !== undefined) set.body = patch.body.trim();
+  if (patch.silent !== undefined) set.silent = patch.silent;
+  if (patch.scheduledFor !== undefined) {
+    const v = validateScheduledFor(patch.scheduledFor);
+    if (!v.ok) throw badRequest(v.message);
+    set.scheduledFor = v.at;
+  }
+  const updated = await Message.findByIdAndUpdate(messageId, { $set: set }, { new: true }).lean();
+  void msg;
+  const users = await hydrateUsers([userId]);
+  return serializeMessage(updated as never, users.get(userId) ?? null, userId);
+}
+
+export async function cancelScheduledMessage(userId: string, messageId: string) {
+  await loadScheduledOwned(messageId, userId);
+  await Message.deleteOne({ _id: messageId });
+  return { cancelled: true, id: messageId };
 }
 
 type PollMessageLean = {
@@ -370,6 +478,10 @@ async function loadMessageVisible(messageId: string, userId: string) {
   if (!msg) throw notFound("Message not found");
   const chat = (await Chat.findById(msg.chatId).lean()) as unknown as ChatLean | null;
   if (!chat || !isMember(chat, userId)) throw notFound("Message not found");
+  // Scheduled messages are visible only to their author until promoted;
+  // everyone else gets the same ownership-hiding 404 as a missing message.
+  const status = (msg as unknown as { status?: string }).status;
+  if (status === "scheduled" && String(msg.authorId) !== userId) throw notFound("Message not found");
   return { msg, chat };
 }
 
@@ -377,6 +489,7 @@ export async function editMessage(userId: string, messageId: string, body: strin
   const { msg } = await loadMessageVisible(messageId, userId);
   if (String(msg.authorId) !== userId) throw forbidden("You can only edit your own messages");
   if (msg.deletedAt) throw badRequest("Message is deleted");
+  if ((msg as unknown as { status?: string }).status === "scheduled") throw badRequest("Scheduled messages are edited from the Scheduled list");
   if ((msg as unknown as PollMessageLean).kind === "poll") throw badRequest("Polls cannot be edited");
   const updated = await Message.findByIdAndUpdate(messageId, { $set: { body: body.trim(), editedAt: new Date() } }, { new: true }).lean();
   const users = await hydrateUsers([userId]);
@@ -413,6 +526,7 @@ export async function reactToMessage(userId: string, messageId: string, emoji: s
 export async function forwardMessage(userId: string, messageId: string, toChatId: string) {
   const { msg } = await loadMessageVisible(messageId, userId);
   if (msg.deletedAt) throw badRequest("Message is deleted");
+  if ((msg as unknown as { status?: string }).status === "scheduled") throw badRequest("Scheduled messages cannot be forwarded");
   const target = await loadChatVisible(toChatId, userId);
   if (target.type === "channel" && !isAdminOrOwner(target, userId)) throw forbidden("Only channel admins can post");
   const author = await hydrateUsers([String(msg.authorId)]);
@@ -440,8 +554,8 @@ export async function pinMessage(userId: string, chatId: string, messageId: stri
   const chat = await loadChatVisible(chatId, userId);
   if (!isAdminOrOwner(chat, userId) && chat.type !== "dm") throw forbidden("Only admins can pin messages");
   if (messageId) {
-    const msg = await Message.findOne({ _id: messageId, chatId }).select("_id deletedAt").lean();
-    if (!msg || msg.deletedAt) throw badRequest("Message not found in this chat");
+    const msg = await Message.findOne({ _id: messageId, chatId }).select("_id deletedAt status").lean();
+    if (!msg || msg.deletedAt || (msg as unknown as { status?: string }).status === "scheduled") throw badRequest("Message not found in this chat");
   }
   await Chat.updateOne({ _id: chatId }, { $set: { pinnedMessageId: messageId } });
   return getChat(userId, chatId);
@@ -468,7 +582,7 @@ export async function searchAll(userId: string, qRaw: string) {
   const myChats = await Chat.find({ "members.userId": userId }).select("_id").lean();
   const chatIds = myChats.map((c) => c._id);
   const msgDocs = chatIds.length
-    ? await Message.find({ chatId: { $in: chatIds }, body: rx, deletedAt: null }).sort({ createdAt: -1 }).limit(20).lean()
+    ? await Message.find({ chatId: { $in: chatIds }, body: rx, deletedAt: null, status: { $ne: "scheduled" } }).sort({ createdAt: -1 }).limit(20).lean()
     : [];
   const users = await hydrateUsers(msgDocs.map((m) => String(m.authorId)));
   return {
