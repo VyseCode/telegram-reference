@@ -275,6 +275,23 @@ async function main() {
     });
   }
 
+  // Scheduled + silent examples (fictional demo content)
+  const existingSched = await Message.findOne({ seedKey: "sched:design:reminder" }).lean();
+  if (!existingSched) {
+    await addMessage(design._id as mongoose.Types.ObjectId, ava._id as mongoose.Types.ObjectId, "Reminder: design review moved to 3pm — bring the latest prototypes.", "sched:design:reminder", new Date(now - 3600 * 1000), {
+      status: "scheduled",
+      scheduledFor: new Date(now + 2 * 3600 * 1000),
+      silent: false,
+      seq: 0,
+    });
+  }
+  const existingSilent = await Message.findOne({ seedKey: "silent:design:note" }).lean();
+  if (!existingSilent) {
+    await addMessage(design._id as mongoose.Types.ObjectId, ben._id as mongoose.Types.ObjectId, "Quiet note: tokens are frozen for the beta branch.", "silent:design:note", new Date(now - 30 * 60 * 1000), {
+      silent: true,
+    });
+  }
+
   // Saved Messages content for Ava
   const saved = (await ensureSavedChat(ava._id as mongoose.Types.ObjectId))!;
   await addMessage(saved._id as mongoose.Types.ObjectId, ava._id as mongoose.Types.ObjectId, "Idea: folders for every project, stories for the team, channels for announcements.", "saved:ava:0", new Date(now - 2 * day));
