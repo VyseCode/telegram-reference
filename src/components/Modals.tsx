@@ -135,6 +135,109 @@ export function SettingsModal({ me, onClose, onSaved, notify }: { me: PublicUser
   );
 }
 
+export type PollDraft = {
+  question: string;
+  options: string[];
+  multipleAnswers: boolean;
+  isQuiz: boolean;
+  correctIndex: number;
+  explanation: string;
+  closesAtLocal: string;
+};
+
+export function PollComposerModal({ onClose, onCreate, busy }: {
+  onClose: () => void;
+  onCreate: (draft: PollDraft) => void;
+  busy?: boolean;
+}) {
+  const [question, setQuestion] = useState("");
+  const [options, setOptions] = useState<string[]>(["", ""]);
+  const [multipleAnswers, setMultipleAnswers] = useState(false);
+  const [isQuiz, setIsQuiz] = useState(false);
+  const [correctIndex, setCorrectIndex] = useState(0);
+  const [explanation, setExplanation] = useState("");
+  const [closesAtLocal, setClosesAtLocal] = useState("");
+  const [error, setError] = useState("");
+
+  function setOption(i: number, v: string) {
+    setOptions((prev) => prev.map((o, j) => (j === i ? v : o)));
+  }
+  function addOption() {
+    if (options.length >= 10) return;
+    setOptions((prev) => [...prev, ""]);
+  }
+  function removeOption(i: number) {
+    if (options.length <= 2) return;
+    setOptions((prev) => prev.filter((_, j) => j !== i));
+    setCorrectIndex((c) => (c > i ? c - 1 : c >= options.length - 1 ? options.length - 2 : c));
+  }
+  function submit() {
+    const filled = options.map((o) => o.trim());
+    if (!question.trim()) { setError("Add a question"); return; }
+    if (filled.some((o) => !o)) { setError("Fill in every option, or remove the empty ones"); return; }
+    if (new Set(filled.map((o) => o.toLowerCase())).size !== filled.length) { setError("Options must be different"); return; }
+    setError("");
+    onCreate({ question: question.trim(), options: filled, multipleAnswers, isQuiz, correctIndex, explanation: explanation.trim(), closesAtLocal });
+  }
+  return (
+    <Modal title="Create poll" onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <TextField label="Question" value={question} onChange={setQuestion} placeholder="What should we decide?" />
+        <div className="flex flex-col gap-2">
+          <span className="text-[13px] font-medium text-[var(--text-secondary)]">Options (2–10)</span>
+          {options.map((o, i) => (
+            <div key={i} className="flex items-center gap-2">
+              {isQuiz ? (
+                <label className="flex items-center gap-1 text-[12px] text-[var(--text-secondary)]" title="Correct answer">
+                  <input type="radio" name="poll-correct" checked={correctIndex === i} onChange={() => setCorrectIndex(i)} aria-label={`Mark option ${i + 1} as correct`} className="accent-[var(--accent)]" />
+                  correct
+                </label>
+              ) : null}
+              <input
+                value={o}
+                onChange={(e) => setOption(i, e.target.value)}
+                placeholder={`Option ${i + 1}`}
+                aria-label={`Option ${i + 1}`}
+                maxLength={100}
+                className="h-10 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+              {options.length > 2 ? (
+                <button type="button" onClick={() => removeOption(i)} aria-label={`Remove option ${i + 1}`} className="rounded-full px-2 py-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]">✕</button>
+              ) : null}
+            </div>
+          ))}
+          {options.length < 10 ? (
+            <button type="button" onClick={addOption} className="self-start text-[13px] font-medium text-[var(--accent)] hover:underline">+ Add option</button>
+          ) : null}
+        </div>
+        <label className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+          <input type="checkbox" checked={multipleAnswers} disabled={isQuiz} onChange={(e) => setMultipleAnswers(e.target.checked)} className="h-4 w-4 accent-[var(--accent)]" />
+          Allow multiple answers
+        </label>
+        <label className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+          <input type="checkbox" checked={isQuiz} onChange={(e) => { setIsQuiz(e.target.checked); if (e.target.checked) setMultipleAnswers(false); }} className="h-4 w-4 accent-[var(--accent)]" />
+          Quiz mode — one correct answer, revealed after voting
+        </label>
+        {isQuiz ? (
+          <TextField label="Explanation (optional)" value={explanation} onChange={setExplanation} placeholder="Shown after someone answers" />
+        ) : null}
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="poll-closes" className="text-[13px] font-medium text-[var(--text-secondary)]">Closes at (optional)</label>
+          <input
+            id="poll-closes"
+            type="datetime-local"
+            value={closesAtLocal}
+            onChange={(e) => setClosesAtLocal(e.target.value)}
+            className="h-11 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+          />
+        </div>
+        {error ? <p role="alert" className="text-[13px] text-[var(--danger)]">{error}</p> : null}
+        <PrimaryButton onClick={submit} loading={busy}>Create poll</PrimaryButton>
+      </div>
+    </Modal>
+  );
+}
+
 export function StoryViewer({ story, onClose, onOpenChat }: { story: { userName: string; caption: string; hue: number; avatarHue: number; userId: string }; onClose: () => void; onOpenChat: (userId: string) => void }) {
   return (
     <Modal title={story.userName} onClose={onClose}>

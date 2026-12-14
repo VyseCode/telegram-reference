@@ -6,7 +6,7 @@ import { AuthScreen } from "./AuthScreen";
 import { ChatList } from "./ChatList";
 import { MessageList } from "./MessageList";
 import { InfoPanel } from "./InfoPanel";
-import { ForwardModal, NewChatModal, SettingsModal, StoryViewer } from "./Modals";
+import { ForwardModal, NewChatModal, PollComposerModal, SettingsModal, StoryViewer, type PollDraft } from "./Modals";
 import { SearchOverlay } from "./SearchOverlay";
 import { Avatar, IconButton, Modal, PrimaryButton, Toast } from "./ui/primitives";
 import { BackIcon, BookmarkIcon, CloseIcon, LogoutIcon, MegaphoneIcon, MoreIcon, PhoneIcon, PinIcon, SearchIcon, SendIcon, SettingsIcon, SmileIcon, UsersIcon, WaveLogo } from "./icons";
@@ -34,6 +34,8 @@ export function TelewaveApp() {
   const [storyFor, setStoryFor] = useState<Story | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showPoll, setShowPoll] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState<Chat | null>(null);
   const [mobileChat, setMobileChat] = useState(false);
   const pollRef = useRef<number | null>(null);
@@ -131,6 +133,46 @@ export function TelewaveApp() {
     setDraft("");
     setReplyTo(null);
     void loadChats();
+  }
+
+  async function handleCreatePoll(draft: PollDraft) {
+    if (!selected) return;
+    setPollBusy(true);
+    const options = draft.options.map((text, i) => ({ id: `opt_${i + 1}`, text }));
+    const res = await api.post<Message>(`/api/chats/${selected.id}/messages`, {
+      kind: "poll",
+      poll: {
+        question: draft.question,
+        options,
+        multipleAnswers: draft.isQuiz ? false : draft.multipleAnswers,
+        isQuiz: draft.isQuiz,
+        ...(draft.isQuiz ? { correctOptionId: options[draft.correctIndex]?.id } : {}),
+        ...(draft.isQuiz && draft.explanation ? { explanation: draft.explanation } : {}),
+        ...(draft.closesAtLocal ? { closesAt: new Date(draft.closesAtLocal).toISOString() } : {}),
+      },
+      ...(replyTo ? { replyToId: replyTo.id } : {}),
+      clientMutationId: `cm-${Date.now()}`,
+    });
+    setPollBusy(false);
+    if (!res.ok) { notify(res.error.message); return; }
+    setMessages((prev) => [...prev, res.data]);
+    setReplyTo(null);
+    setShowPoll(false);
+    notify("Poll created");
+    void loadChats();
+  }
+
+  async function handleVote(m: Message, optionIds: string[]) {
+    const res = await api.post<Message>(`/api/messages/${m.id}/vote`, { optionIds });
+    if (!res.ok) { notify(res.error.message); return; }
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? res.data : x)));
+  }
+
+  async function handleClosePoll(m: Message) {
+    const res = await api.post<Message>(`/api/messages/${m.id}/poll/close`);
+    if (!res.ok) { notify(res.error.message); return; }
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? res.data : x)));
+    notify("Poll closed");
   }
 
   async function handleReact(m: Message, emoji: string) {
@@ -308,7 +350,7 @@ export function TelewaveApp() {
                 <PinIcon size={15} className="shrink-0 text-[var(--accent)]" />
                 <button className="min-w-0 flex-1 truncate text-left text-[13px]" onClick={() => notify("Pinned message shown above")}>
                   <span className="font-medium text-[var(--accent)]">Pinned message</span>
-                  <span className="text-[var(--text-secondary)]"> — {selected.pinnedMessage.body.slice(0, 80)}</span>
+                  <span className="text-[var(--text-secondary)]"> — {(selected.pinnedMessage.kind === "poll" && selected.pinnedMessage.poll ? `📊 ${selected.pinnedMessage.poll.question}` : selected.pinnedMessage.body).slice(0, 80)}</span>
                 </button>
                 <button aria-label="Unpin message" onClick={async () => { const res = await api.post<Chat>(`/api/chats/${selected.id}/pin`, { messageId: null }); if (res.ok) { setSelected(res.data); notify("Unpinned"); } else notify(res.error.message); }} className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"><CloseIcon size={15} /></button>
               </div>
@@ -318,12 +360,15 @@ export function TelewaveApp() {
               messages={messages}
               meId={me.id}
               chatType={selected.type}
+              myRole={selected.myRole}
               onReact={handleReact}
               onReply={setReplyTo}
               onForward={setForwardFor}
               onPin={handlePin}
               onEdit={handleEdit}
               onDelete={handleDelete}
+              onVote={handleVote}
+              onClosePoll={handleClosePoll}
               onLoadOlder={loadOlder}
               hasOlder={!!nextCursor}
               loadingOlder={loadingOlder}
@@ -360,6 +405,7 @@ export function TelewaveApp() {
                     rows={1}
                     className="max-h-32 min-h-11 flex-1 resize-none rounded-full bg-[var(--bg-input)] px-4 py-2.5 text-[15px] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                   />
+                  <IconButton label="Create poll" onClick={() => setShowPoll(true)}><span aria-hidden className="text-lg leading-none">📊</span></IconButton>
                   <IconButton label="Attach (simulated)" onClick={() => notify("Attachments are simulated in this demo")}><span aria-hidden className="text-lg leading-none">📎</span></IconButton>
                   <button type="button" onClick={() => void send()} disabled={!draft.trim()} aria-label="Send message" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white transition-all hover:bg-[var(--accent-hover)] disabled:opacity-40 active:scale-[0.96]">
                     <SendIcon size={19} />
@@ -453,6 +499,7 @@ export function TelewaveApp() {
           onOpenUser={(u) => { void openDmWith(u.id); }}
         />
       ) : null}
+      {showPoll && selected ? <PollComposerModal onClose={() => setShowPoll(false)} onCreate={handleCreatePoll} busy={pollBusy} /> : null}
       {forwardFor ? <ForwardModal chats={chats} onClose={() => setForwardFor(null)} onPick={handleForward} /> : null}
       {storyFor ? <StoryViewer story={storyFor} onClose={() => setStoryFor(null)} onOpenChat={(uid) => void openDmWith(uid)} /> : null}
       {confirmLeave ? (

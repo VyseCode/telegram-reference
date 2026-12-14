@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { Message } from "./types";
+import type { Message, Poll } from "./types";
 import { CheckIcon, DoubleCheckIcon, EyeIcon, ForwardIcon, PinIcon, ReplyIcon } from "./icons";
 
 const REACTION_CHOICES = ["❤️", "👍", "🔥", "🎉", "👏", "😮"];
@@ -17,16 +17,108 @@ function timeLabel(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function PollBubble({ poll, onVote, onClosePoll, canClose }: {
+  poll: Poll;
+  onVote: (optionIds: string[]) => void;
+  onClosePoll: () => void;
+  canClose: boolean;
+}) {
+  const [picked, setPicked] = useState<string[]>(poll.myOptionIds);
+  const voted = poll.myOptionIds.length > 0;
+  const showResults = voted || poll.closed || poll.totalVoters > 0;
+  const correctId = poll.correctOptionId;
+  function toggle(id: string) {
+    if (poll.closed) return;
+    if (poll.multipleAnswers) {
+      setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    } else {
+      setPicked([id]);
+      onVote([id]);
+    }
+  }
+  return (
+    <div className="w-72 max-w-full">
+      <p className="mb-0.5 flex items-center gap-1.5 text-[13px] font-semibold text-[var(--accent)]">
+        <span aria-hidden>📊</span> {poll.isQuiz ? "Quiz" : "Poll"}
+        {poll.multipleAnswers ? <span className="font-normal text-[var(--text-secondary)]">· multiple answers</span> : null}
+      </p>
+      <p className="mb-2 whitespace-pre-wrap break-words text-[15px] font-medium leading-snug">{poll.question}</p>
+      <div className="flex flex-col gap-1.5">
+        {poll.options.map((o) => {
+          const mine = poll.myOptionIds.includes(o.id);
+          const isCorrect = correctId !== null && o.id === correctId;
+          const isWrongPick = mine && correctId !== null && o.id !== correctId;
+          return (
+            <button
+              key={o.id}
+              type="button"
+              disabled={poll.closed}
+              aria-pressed={picked.includes(o.id)}
+              onClick={() => toggle(o.id)}
+              className={`relative overflow-hidden rounded-[var(--radius-md)] px-2.5 py-1.5 text-left text-[14px] transition-colors ${poll.closed ? "cursor-default" : "hover:bg-black/25"} ${mine ? "ring-1 ring-[var(--accent)]" : ""}`}
+            >
+              {showResults ? (
+                <span
+                  className={`absolute inset-y-0 left-0 ${isCorrect ? "bg-[var(--success)]/35" : isWrongPick ? "bg-[var(--danger)]/35" : "bg-[var(--accent)]/30"}`}
+                  style={{ width: `${o.percent}%` }}
+                  aria-hidden
+                />
+              ) : null}
+              <span className="relative flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  {o.text}
+                  {isCorrect ? <span className="ml-1.5 text-[12px] font-semibold text-[var(--success)]">✓ correct</span> : null}
+                  {isWrongPick ? <span className="ml-1.5 text-[12px] font-semibold text-[var(--danger)]">✗ your answer</span> : null}
+                </span>
+                {showResults ? <span className="shrink-0 text-[12px] font-medium text-[var(--text-secondary)]">{o.percent}%</span> : mine ? <span className="shrink-0 text-[var(--accent)]" aria-label="Your vote">✓</span> : null}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {poll.multipleAnswers && !poll.closed ? (
+        <button
+          type="button"
+          disabled={picked.length === 0}
+          onClick={() => onVote(picked)}
+          className="mt-2 w-full rounded-full bg-[var(--accent)] py-1.5 text-[13px] font-medium text-white disabled:opacity-40"
+        >
+          {voted ? "Update vote" : "Vote"}
+        </button>
+      ) : null}
+      <div className="mt-1.5 flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+        <span>
+          {poll.totalVoters} {poll.totalVoters === 1 ? "vote" : "votes"}
+          {voted ? " · you voted" : ""}
+        </span>
+        <span>
+          {poll.closed ? "Closed" : poll.closesAt ? `Closes ${new Date(poll.closesAt).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "Open"}
+        </span>
+      </div>
+      {poll.isQuiz && correctId !== null && poll.explanation ? (
+        <p className="mt-1.5 rounded-[var(--radius-sm)] bg-black/20 px-2 py-1 text-[13px] text-[var(--text-secondary)]">{poll.explanation}</p>
+      ) : null}
+      {canClose && !poll.closed ? (
+        <button type="button" onClick={onClosePoll} className="mt-1.5 text-[12px] font-medium text-[var(--accent)] hover:underline">
+          Close poll
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function MessageList({
-  messages, meId, chatType, onReact, onReply, onForward, onPin, onEdit, onDelete, onLoadOlder, hasOlder, loadingOlder,
+  messages, meId, chatType, myRole, onReact, onReply, onForward, onPin, onEdit, onDelete, onVote, onClosePoll, onLoadOlder, hasOlder, loadingOlder,
 }: {
-  messages: Message[]; meId: string; chatType: string;
+  messages: Message[]; meId: string; chatType: string; myRole?: string | null;
   onReact: (m: Message, emoji: string) => void;
   onReply: (m: Message) => void;
   onForward: (m: Message) => void;
   onPin: (m: Message) => void;
   onEdit: (m: Message) => void;
   onDelete: (m: Message) => void;
+  onVote: (m: Message, optionIds: string[]) => void;
+  onClosePoll: (m: Message) => void;
   onLoadOlder: () => void; hasOlder: boolean; loadingOlder: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -102,7 +194,7 @@ export function MessageList({
                       <button className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { onReply(m); setMenuFor(null); }}><ReplyIcon size={16} /> Reply</button>
                       <button className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { onForward(m); setMenuFor(null); }}><ForwardIcon size={16} /> Forward</button>
                       <button className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { onPin(m); setMenuFor(null); }}><PinIcon size={16} /> Pin</button>
-                      {mine ? (
+                      {mine && m.kind !== "poll" ? (
                         <button className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { setEditingId(m.id); setEditText(m.body); setMenuFor(null); }}><span aria-hidden>✎</span> Edit</button>
                       ) : null}
                       <button className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm text-[var(--danger)] hover:bg-[var(--bg-hover)]" onClick={() => { onDelete(m); setMenuFor(null); }}><span aria-hidden>🗑</span> Delete</button>
@@ -119,7 +211,7 @@ export function MessageList({
                     {replyTarget ? (
                       <div className="mb-1.5 rounded-[var(--radius-sm)] border-l-[3px] border-[var(--accent)] bg-black/20 px-2 py-1">
                         <p className="text-[12px] font-medium text-[var(--accent)]">{replyTarget.authorName}</p>
-                        <p className="truncate text-[13px] text-[var(--text-secondary)]">{replyTarget.deleted ? "Message deleted" : replyTarget.body}</p>
+                        <p className="truncate text-[13px] text-[var(--text-secondary)]">{replyTarget.deleted ? "Message deleted" : replyTarget.kind === "poll" && replyTarget.poll ? `📊 ${replyTarget.poll.question}` : replyTarget.body}</p>
                       </div>
                     ) : m.replyToId ? (
                       <div className="mb-1.5 rounded-[var(--radius-sm)] border-l-[3px] border-[var(--accent)] bg-black/20 px-2 py-1">
@@ -128,6 +220,14 @@ export function MessageList({
                     ) : null}
                     {m.deleted ? (
                       <p className="text-[14px] italic text-[var(--text-muted)]">This message was deleted</p>
+                    ) : m.kind === "poll" && m.poll ? (
+                      <PollBubble
+                        key={`${m.id}:${m.poll.myOptionIds.join(",")}:${m.poll.totalVoters}:${m.poll.closed}`}
+                        poll={m.poll}
+                        onVote={(optionIds) => onVote(m, optionIds)}
+                        onClosePoll={() => onClosePoll(m)}
+                        canClose={mine || myRole === "owner" || myRole === "admin"}
+                      />
                     ) : editingId === m.id ? (
                       <div className="flex flex-col gap-2">
                         <textarea
